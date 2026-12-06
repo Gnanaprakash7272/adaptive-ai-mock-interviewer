@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -17,7 +17,7 @@
   body {
     @apply bg-surface-light text-slate-900 dark:bg-surface-dark dark:text-slate-100 font-sans antialiased transition-colors duration-200 selection:bg-brand-500 selection:text-white;
     min-height: 100vh;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4, h5, h6 {
@@ -330,4 +330,104 @@
   100% {
     background-position: 102% 0;
   }
+}
+
+/* Mockora Editorial Serif Accent & Rotating Conic Border Glow */
+.font-editorial {
+  font-family: 'Instrument Serif', Georgia, serif;
+  font-style: italic;
+}
+
+@keyframes mockora-shimmer {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+  }
+}
+
+.mockora-btn-shine {
+  position: relative;
+  overflow: hidden;
+}
+
+.mockora-btn-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.38),
+    transparent
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  pointer-events: none;
+}
+
+.mockora-btn-shine:hover::after {
+  animation: mockora-shimmer 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes mockora-spin-border {
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.mockora-glow-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.mockora-glow-card::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 220%;
+  aspect-ratio: 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 280deg,
+    rgba(239, 68, 68, 0.45) 315deg,
+    rgba(251, 113, 133, 0.7) 340deg,
+    transparent 360deg
+  );
+  animation: mockora-spin-border 12s linear infinite;
+  pointer-events: none;
+  opacity: 0.38;
+  transition: opacity 0.35s ease;
+}
+
+.mockora-glow-card:hover::before {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mockora-glow-card::before,
+  .mockora-btn-shine::after {
+    animation: none !important;
+  }
+}
+
+.motion-paused .mockora-glow-card::before,
+.motion-paused .mockora-btn-shine::after,
+.motion-paused .animate-pulse {
+  animation: none !important;
+}
+
+/* Precision Architectural Dot Grid */
+.bg-architectural-dots {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.085) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.dark .bg-architectural-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
 }

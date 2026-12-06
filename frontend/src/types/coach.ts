@@ -102,6 +102,14 @@ export interface VillainProjectCard extends PortfolioProject {
   architecture_diagram?: string;
 }
 
+export interface VillainToolTraceStep {
+  tool: string;
+  agent: string;
+  status: 'running' | 'ok' | 'error' | string;
+  summary?: string;
+  duration_ms?: number;
+}
+
 export interface VillainChatResponse {
   success: boolean;
   stage?: string;
@@ -112,6 +120,7 @@ export interface VillainChatResponse {
   suggested_prompts?: string[];
   follow_up_question?: string;
   ready_for_next?: boolean;
+  tool_trace?: VillainToolTraceStep[];
 }
 
 export interface VillainChatRequest {
@@ -135,4 +144,42 @@ export interface ApplicationTrends {
   insights: string[];
   recommendations: string[];
   target_role: string;
+}
+
+export interface ATSBulletRewrite {
+  original: string;
+  improved: string;
+  reason: string;
+}
+
+export interface ATSAnalysisResult {
+  match_score: number;
+  summary: string;
+  matched_keywords: string[];
+  missing_critical_keywords: string[];
+  bullet_point_rewrites: ATSBulletRewrite[];
+  formatting_feedback: string[];
+  analysis_mode?: 'hybrid_ai' | 'deterministic_fallback';
+  deterministic_keyword_score?: number | null;
+  semantic_alignment_score?: number | null;
+  score_breakdown?: {
+    hard_skills?: number;
+    experience_relevance?: number;
+    impact_metrics?: number;
+    formatting_readability?: number;
+    [key: string]: number | undefined;
+  };
+  must_have_matched?: string[];
+  must_have_missing?: string[];
+  preferred_matched?: string[];
+  preferred_missing?: string[];
+  experience_alignment?: string;
+  detected_job_title?: string;
+  layout_warnings?: string[];
+}
+
+export interface ATSUpgradesNavigationState {
+  jobTitle?: string;
+  missingKeywords: string[];
+  bullets: ATSBulletRewrite[];
 }

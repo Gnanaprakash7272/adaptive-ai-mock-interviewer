@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   User,
   Plus,
@@ -27,7 +28,10 @@ import {
   DownloadCloud,
   Loader2,
   FolderOpen,
+  Wand2,
+  Copy,
 } from 'lucide-react';
+import type { ATSUpgradesNavigationState } from '../types/coach';
 import { useToast } from '../context/ToastContext';
 import { apiService } from '../services/apiService';
 import {
@@ -68,12 +72,20 @@ export interface ProjectItem {
   points: string[];
 }
 
-export interface TechnicalSkills {
-  languages: string;
-  webTechnologies: string;
-  toolsPlatforms: string;
-  coreConcepts: string;
+export interface TechnicalSkillItem {
+  id: string;
+  title: string;
+  skills: string;
 }
+
+export interface LegacyTechnicalSkills {
+  languages?: string;
+  webTechnologies?: string;
+  toolsPlatforms?: string;
+  coreConcepts?: string;
+}
+
+export type TechnicalSkills = TechnicalSkillItem[];
 
 export interface CertificationItem {
   id: string;
@@ -104,6 +116,7 @@ export interface ResumeData {
   githubText: string;
   githubUrl: string;
   education: EducationItem[];
+  includeExperience?: boolean;
   experience: ExperienceItem[];
   projects: ProjectItem[];
   technicalSkills: TechnicalSkills;
@@ -136,6 +149,7 @@ export const exactDocxDefaultData: ResumeData = {
       cgpa: '7.7/10.0',
     },
   ],
+  includeExperience: true,
   experience: [
     {
       id: uid(),
@@ -211,12 +225,24 @@ export const exactDocxDefaultData: ResumeData = {
       ],
     },
   ],
-  technicalSkills: {
-    languages: 'Java, Python, C, C++, JavaScript, SQL',
-    webTechnologies: 'React.js, React Native, Node.js, Express.js, Next.js, Spring Boot, HTML, CSS, Bootstrap',
-    toolsPlatforms: 'Git, GitHub, Maven, MongoDB, PostgreSQL, Render, Neon, Streamlit',
-    coreConcepts: 'Data Structures & Algorithms (DSA), OOPs, Operating Systems, System Design',
-  },
+  technicalSkills: [
+    { id: uid(), title: 'Languages', skills: 'Java, Python, C, C++, JavaScript, SQL' },
+    {
+      id: uid(),
+      title: 'Web Technologies',
+      skills: 'React.js, React Native, Node.js, Express.js, Next.js, Spring Boot, HTML, CSS, Bootstrap',
+    },
+    {
+      id: uid(),
+      title: 'Tools & Platforms',
+      skills: 'Git, GitHub, Maven, MongoDB, PostgreSQL, Render, Neon, Streamlit',
+    },
+    {
+      id: uid(),
+      title: 'Core Concepts',
+      skills: 'Data Structures & Algorithms (DSA), OOPs, Operating Systems, System Design',
+    },
+  ],
   certifications: [
     { id: uid(), title: 'Infosys SpringBoard-Java Foundation', link: 'https://example.com' },
     { id: uid(), title: 'AWS – Cloud Foundations', link: 'https://example.com' },
@@ -278,13 +304,107 @@ export const exactDocxDefaultData: ResumeData = {
 
 const STORAGE_KEY = 'mockera_saved_resume_data';
 
+const normalizeTechnicalSkills = (raw: unknown): TechnicalSkillItem[] => {
+  if (Array.isArray(raw)) {
+    return raw.map((item: any) => ({
+      id: String(item?.id || uid()),
+      title: String(item?.title ?? ''),
+      skills: String(item?.skills ?? ''),
+    }));
+  }
+  if (raw && typeof raw === 'object') {
+    const legacy = raw as LegacyTechnicalSkills;
+    return [
+      { id: uid(), title: 'Languages', skills: legacy.languages || '' },
+      { id: uid(), title: 'Web Technologies', skills: legacy.webTechnologies || '' },
+      { id: uid(), title: 'Tools & Platforms', skills: legacy.toolsPlatforms || '' },
+      { id: uid(), title: 'Core Concepts', skills: legacy.coreConcepts || '' },
+    ];
+  }
+  return exactDocxDefaultData.technicalSkills.map((item) => ({ ...item, id: uid() }));
+};
+
+const normalizeResumeData = (raw: any): ResumeData => {
+  if (!raw || typeof raw !== 'object') return exactDocxDefaultData;
+  const normalizedExp = Array.isArray(raw.experience)
+    ? raw.experience
+    : exactDocxDefaultData.experience;
+  return {
+    ...exactDocxDefaultData,
+    ...raw,
+    includeExperience:
+      typeof raw.includeExperience === 'boolean'
+        ? raw.includeExperience
+        : normalizedExp.length > 0,
+    experience: normalizedExp,
+    technicalSkills: normalizeTechnicalSkills(raw.technicalSkills),
+  };
+};
+
 // ─── 1-Page Exact Document Component (1000% Identical to User's Sample) ───────
+
+export interface PreviewFitMetrics {
+  isOverflow: boolean;
+  overflowPx: number;
+  fillPercent: number;
+}
 
 export const ExactDocxMatchingPreview: React.FC<{
   data: ResumeData;
   textScale?: number;
   spacingDensity?: 'compact' | 'balanced' | 'spacious';
-}> = ({ data, textScale = 1.0, spacingDensity = 'balanced' }) => {
+  onFitMetrics?: (metrics: PreviewFitMetrics) => void;
+}> = ({ data, textScale = 1.0, spacingDensity = 'balanced', onFitMetrics }) => {
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const onFitMetricsRef = useRef(onFitMetrics);
+  useEffect(() => {
+    onFitMetricsRef.current = onFitMetrics;
+  }, [onFitMetrics]);
+
+  const hasFitReporter = Boolean(onFitMetrics);
+  useEffect(() => {
+    if (!hasFitReporter) return;
+    const el = sheetRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const target = sheetRef.current;
+      const reporter = onFitMetricsRef.current;
+      if (!target || !reporter) return;
+      const style = window.getComputedStyle(target);
+      const padTop = parseFloat(style.paddingTop) || 0;
+      const padBottom = parseFloat(style.paddingBottom) || 0;
+      const innerAvailable = Math.max(1, target.clientHeight - padTop - padBottom);
+      const children = Array.from(target.children) as HTMLElement[];
+      const gapPx = spacingDensity === 'compact' ? Math.max(0, children.length - 1) * 6 : 0;
+      const contentHeight =
+        children.reduce((acc, child) => {
+          const cs = window.getComputedStyle(child);
+          const mt = parseFloat(cs.marginTop) || 0;
+          const mb = parseFloat(cs.marginBottom) || 0;
+          return acc + child.offsetHeight + mt + mb;
+        }, 0) + gapPx;
+
+      const domOverflow = target.scrollHeight - target.clientHeight;
+      const rawOverflow = Math.max(domOverflow, Math.round(contentHeight - innerAvailable));
+      const isOverflow = rawOverflow > 3;
+      const overflowPx = isOverflow ? Math.max(1, Math.round(rawOverflow)) : 0;
+      const fillPercent = Math.min(100, Math.max(1, Math.round((contentHeight / innerAvailable) * 100)));
+      reporter({ isOverflow, overflowPx, fillPercent });
+    };
+
+    const rafId = window.requestAnimationFrame(measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => window.requestAnimationFrame(measure));
+      ro.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [data, textScale, spacingDensity, hasFitReporter]);
+
   const lineHeight = spacingDensity === 'compact' ? 1.18 : spacingDensity === 'spacious' ? 1.34 : 1.25;
   const itemMb = spacingDensity === 'compact' ? '0.8px' : spacingDensity === 'spacious' ? '2.2px' : '1.5px';
   const nameSize = `${(22 * textScale).toFixed(1)}pt`;
@@ -301,6 +421,7 @@ export const ExactDocxMatchingPreview: React.FC<{
 
   return (
     <div
+      ref={sheetRef}
       id="exact-docx-sheet"
       className="bg-white text-black selection:bg-slate-200"
       style={{
@@ -471,52 +592,69 @@ export const ExactDocxMatchingPreview: React.FC<{
         </div>
       )}
 
-      {/* ── 2. EXPERIENCE ────────────────────────────────────────────────── */}
-      {data.experience && data.experience.length > 0 && (
-        <div>
-          <div
-            style={{
-              fontSize: headingSize,
-              fontWeight: 'bold',
-              textTransform: 'uppercase',
-              letterSpacing: '0.04em',
-              lineHeight: '1.2',
-            }}
-          >
-            EXPERIENCE
-          </div>
-          <hr style={{ border: 'none', borderTop: '0.8px solid #000000', margin: '1px 0 2.5px 0' }} />
-          {data.experience.map((exp) => (
-            <div key={exp.id} style={{ marginBottom: itemMb }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <span style={{ fontWeight: 'bold', fontSize: subHeadingSize }}>{exp.company}</span>
-                <span style={{ fontWeight: 'bold', fontSize: locSize }}>{exp.location}</span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: detailSize }}>
-                <span>{exp.role}</span>
-                <span>{exp.duration}</span>
-              </div>
-              {exp.points && exp.points.length > 0 && (
-                <ul
-                  style={{
-                    margin: '1px 0 0 0',
-                    paddingLeft: '16px',
-                    listStyleType: 'disc',
-                    fontSize: bulletSize,
-                    lineHeight: lineHeight,
-                  }}
-                >
-                  {exp.points.map((pt, idx) => (
-                    <li key={idx} style={{ marginBottom: '1px' }}>
-                      {pt}
-                    </li>
-                  ))}
-                </ul>
-              )}
+      {/* ── 2. EXPERIENCE (OPTIONAL) ─────────────────────────────────────── */}
+      {(() => {
+        const visibleExperience =
+          data.includeExperience === false
+            ? []
+            : (data.experience || []).filter(
+                (exp) =>
+                  exp.company.trim() ||
+                  exp.role.trim() ||
+                  exp.location.trim() ||
+                  exp.duration.trim() ||
+                  (exp.points || []).some((pt) => pt.trim())
+              );
+        if (visibleExperience.length === 0) return null;
+        return (
+          <div>
+            <div
+              style={{
+                fontSize: headingSize,
+                fontWeight: 'bold',
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                lineHeight: '1.2',
+              }}
+            >
+              EXPERIENCE
             </div>
-          ))}
-        </div>
-      )}
+            <hr style={{ border: 'none', borderTop: '0.8px solid #000000', margin: '1px 0 2.5px 0' }} />
+            {visibleExperience.map((exp) => {
+              const nonEmptyPoints = (exp.points || []).filter((pt) => pt.trim());
+              return (
+                <div key={exp.id} style={{ marginBottom: itemMb }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                    <span style={{ fontWeight: 'bold', fontSize: subHeadingSize }}>{exp.company}</span>
+                    <span style={{ fontWeight: 'bold', fontSize: locSize }}>{exp.location}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: detailSize }}>
+                    <span>{exp.role}</span>
+                    <span>{exp.duration}</span>
+                  </div>
+                  {nonEmptyPoints.length > 0 && (
+                    <ul
+                      style={{
+                        margin: '1px 0 0 0',
+                        paddingLeft: '16px',
+                        listStyleType: 'disc',
+                        fontSize: bulletSize,
+                        lineHeight: lineHeight,
+                      }}
+                    >
+                      {nonEmptyPoints.map((pt, idx) => (
+                        <li key={idx} style={{ marginBottom: '1px' }}>
+                          {pt}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* ── 3. PROJECTS ──────────────────────────────────────────────────── */}
       {data.projects && data.projects.length > 0 && (
@@ -601,22 +739,22 @@ export const ExactDocxMatchingPreview: React.FC<{
           <div style={{ flex: '1.15', minWidth: 0 }}>
             <div style={{ fontWeight: 'bold', fontSize: subHeadingSize, marginBottom: '1px' }}>Technical Skills</div>
             <div style={{ fontSize: skillSize, lineHeight: lineHeight }}>
-              <div style={{ marginBottom: '1.5px' }}>
-                <span style={{ fontWeight: 'bold' }}>Languages: </span>
-                <span>{data.technicalSkills.languages}</span>
-              </div>
-              <div style={{ marginBottom: '1.5px' }}>
-                <span style={{ fontWeight: 'bold' }}>Web Technologies: </span>
-                <span>{data.technicalSkills.webTechnologies}</span>
-              </div>
-              <div style={{ marginBottom: '1.5px' }}>
-                <span style={{ fontWeight: 'bold' }}>Tools &amp; Platforms: </span>
-                <span>{data.technicalSkills.toolsPlatforms}</span>
-              </div>
-              <div>
-                <span style={{ fontWeight: 'bold' }}>Core Concepts: </span>
-                <span>{data.technicalSkills.coreConcepts}</span>
-              </div>
+              {(Array.isArray(data.technicalSkills)
+                ? data.technicalSkills
+                : normalizeTechnicalSkills(data.technicalSkills)
+              )
+                .filter((item) => item.title.trim() || item.skills.trim())
+                .map((item, idx, visibleItems) => (
+                  <div
+                    key={item.id}
+                    style={idx < visibleItems.length - 1 ? { marginBottom: '1.5px' } : undefined}
+                  >
+                    {item.title.trim() && (
+                      <span style={{ fontWeight: 'bold' }}>{item.title.trim()}: </span>
+                    )}
+                    <span>{item.skills}</span>
+                  </div>
+                ))}
             </div>
           </div>
 
@@ -743,26 +881,45 @@ export const ExactDocxMatchingPreview: React.FC<{
 // ─── Input & Section Wrappers for the Editor ─────────────────────────────────
 
 const SectionCard: React.FC<{
+  id?: string;
   title: string;
   icon: React.ReactNode;
   children: React.ReactNode;
   collapsible?: boolean;
-}> = ({ title, icon, children, collapsible = false }) => {
-  const [open, setOpen] = useState(true);
+  open?: boolean;
+  onToggle?: () => void;
+  badge?: React.ReactNode;
+  headerAction?: React.ReactNode;
+}> = ({ id, title, icon, children, collapsible = true, open: controlledOpen, onToggle, badge, headerAction }) => {
+  const [internalOpen, setInternalOpen] = useState(true);
+  const isOpen = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const handleToggle = () => {
+    if (!collapsible) return;
+    if (onToggle) onToggle();
+    else setInternalOpen((o) => !o);
+  };
   return (
-    <div className="bg-white dark:bg-surface-dark-elevated rounded-2xl border border-slate-200 dark:border-border-dark p-5 space-y-4 shadow-sm">
-      <button
-        type="button"
-        onClick={() => collapsible && setOpen((o) => !o)}
-        className={`flex items-center justify-between w-full ${collapsible ? 'cursor-pointer' : 'cursor-default'}`}
-      >
-        <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100">
+    <div
+      id={id}
+      className="scroll-mt-36 bg-white dark:bg-surface-dark-elevated rounded-2xl border border-slate-200 dark:border-border-dark p-5 space-y-4 shadow-sm transition-shadow hover:shadow-md"
+    >
+      <div className="flex items-center justify-between gap-2 w-full">
+        <button
+          type="button"
+          onClick={handleToggle}
+          aria-expanded={isOpen}
+          className={`flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100 text-left ${
+            collapsible ? 'cursor-pointer hover:text-brand-600 dark:hover:text-brand-400 transition' : 'cursor-default'
+          }`}
+        >
           {icon}
-          {title}
-        </div>
-        {collapsible && (open ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />)}
-      </button>
-      {open && children}
+          <span>{title}</span>
+          {badge}
+          {collapsible && (isOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />)}
+        </button>
+        {headerAction}
+      </div>
+      {isOpen && children}
     </div>
   );
 };
@@ -791,10 +948,15 @@ const FormTextarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement> &
 
 export const ResumeBuilderPage: React.FC = () => {
   const { addToast } = useToast();
+  const location = useLocation();
+  const [atsUpgrades, setAtsUpgrades] = useState<ATSUpgradesNavigationState | null>(() => {
+    const st = location.state as { atsUpgrades?: ATSUpgradesNavigationState } | null;
+    return st?.atsUpgrades || null;
+  });
   const [data, setData] = useState<ResumeData>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) return normalizeResumeData(JSON.parse(saved));
     } catch {
       // fallback
     }
@@ -828,6 +990,103 @@ export const ResumeBuilderPage: React.FC = () => {
     } catch {}
   }, [textScale, spacingDensity]);
 
+  const [lastSavedAt, setLastSavedAt] = useState<string>('');
+  const [fitMetrics, setFitMetrics] = useState<PreviewFitMetrics>({
+    isOverflow: false,
+    overflowPx: 0,
+    fillPercent: 85,
+  });
+  const [previewZoom, setPreviewZoom] = useState<'auto' | number>('auto');
+  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const [previewContainerWidth, setPreviewContainerWidth] = useState<number>(580);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [activeJumpSection, setActiveJumpSection] = useState<string>('contact');
+
+  const sectionKeys = ['contact', 'education', 'experience', 'projects', 'skills', 'certs', 'cp', 'achievements'] as const;
+  const allSectionsCollapsed = sectionKeys.every((key) => Boolean(collapsedSections[key]));
+
+  const toggleSection = (key: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleAllSections = () => {
+    const nextCollapsed = !allSectionsCollapsed;
+    const nextState: Record<string, boolean> = {};
+    sectionKeys.forEach((key) => {
+      nextState[key] = nextCollapsed;
+    });
+    setCollapsedSections(nextState);
+  };
+
+  const jumpToSection = (key: string) => {
+    setActiveJumpSection(key);
+    setCollapsedSections((prev) => ({ ...prev, [key]: false }));
+    window.requestAnimationFrame(() => {
+      document.getElementById(`sec-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleFitMetrics = useCallback((next: PreviewFitMetrics) => {
+    setFitMetrics((prev) =>
+      prev.isOverflow === next.isOverflow &&
+      prev.overflowPx === next.overflowPx &&
+      prev.fillPercent === next.fillPercent
+        ? prev
+        : next
+    );
+  }, []);
+
+  const computedAutoScale = Math.min(0.88, Math.max(0.42, Number(((previewContainerWidth - 28) / 794).toFixed(3))));
+  const activePreviewScale = previewZoom === 'auto' ? computedAutoScale : previewZoom;
+
+  const handleAutoFitOnePage = () => {
+    if (!fitMetrics.isOverflow) return;
+    if (spacingDensity !== 'compact') {
+      const needsTextDrop = fitMetrics.overflowPx > 55 && textScale > 0.85;
+      setSpacingDensity('compact');
+      if (needsTextDrop) {
+        const nextScale = Math.max(0.85, Number((textScale - 0.05).toFixed(2)));
+        setTextScale(nextScale);
+        addToast('success', 'Tightened Layout', `Switched to Compact spacing & ${Math.round(nextScale * 100)}% text size to fit 1 page.`);
+      } else {
+        addToast('success', 'Tightened Spacing', 'Switched spacing to Compact to fit everything onto 1 page.');
+      }
+      return;
+    }
+    if (textScale > 0.85) {
+      const step = fitMetrics.overflowPx > 60 ? 0.1 : 0.05;
+      const nextScale = Math.max(0.85, Number((textScale - step).toFixed(2)));
+      setTextScale(nextScale);
+      addToast('success', 'Adjusted Text Scale', `Reduced text scale to ${Math.round(nextScale * 100)}% to help fit 1 page.`);
+      return;
+    }
+    addToast('info', 'At Minimum Scale', 'Already at Compact + 85% text. Trim 1–2 bullets or skip an optional section.');
+  };
+
+  // Measure live preview pane width so A4 auto-fits without clipping or horizontal overflow
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el) return;
+    const measureWidth = () => {
+      const node = previewContainerRef.current;
+      if (!node) return;
+      const w = Math.round(node.clientWidth);
+      if (w > 120) {
+        setPreviewContainerWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+      }
+    };
+    const rafId = window.requestAnimationFrame(measureWidth);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => window.requestAnimationFrame(measureWidth));
+      ro.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, []);
+
   // Auto-persist to localStorage on state changes
   useEffect(() => {
     try {
@@ -835,6 +1094,10 @@ export const ResumeBuilderPage: React.FC = () => {
     } catch {
       // ignore
     }
+    const timer = window.setTimeout(() => {
+      setLastSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    }, 60);
+    return () => window.clearTimeout(timer);
   }, [data]);
 
   // Lock body scroll when in FullScreen mode
@@ -899,8 +1162,9 @@ export const ResumeBuilderPage: React.FC = () => {
           }))
         : prev.education;
 
-      // Map Experience
-      const mappedExperience = Array.isArray(profile.experience) && profile.experience.length > 0
+      // Map Experience (respect fresher resumes with 0 experience entries)
+      const hasExplicitExpArray = Array.isArray(profile.experience);
+      const mappedExperience = hasExplicitExpArray && profile.experience.length > 0
         ? profile.experience.map((exp: any) => {
             const rawPoints = Array.isArray(exp.responsibilities) && exp.responsibilities.length > 0
               ? exp.responsibilities
@@ -925,7 +1189,10 @@ export const ResumeBuilderPage: React.FC = () => {
               points: rawPoints,
             };
           })
+        : hasExplicitExpArray
+        ? []
         : prev.experience;
+      const includeExperience = mappedExperience.length > 0;
 
       // Map Projects
       const mappedProjects = Array.isArray(profile.projects) && profile.projects.length > 0
@@ -954,25 +1221,43 @@ export const ResumeBuilderPage: React.FC = () => {
         : prev.projects;
 
       // Map Skills
+      const prevSkills = Array.isArray(prev.technicalSkills)
+        ? prev.technicalSkills
+        : normalizeTechnicalSkills(prev.technicalSkills);
+      const findPrevByTitle = (pattern: RegExp) =>
+        prevSkills.find((s) => pattern.test(s.title))?.skills || '';
+
       const skills = profile.skills || {};
       const languages = Array.isArray(skills.programming_languages)
         ? skills.programming_languages.join(', ')
-        : (skills.languages || prev.technicalSkills.languages);
+        : (skills.languages || findPrevByTitle(/language/i));
 
       const webTech = [
         ...(Array.isArray(skills.frameworks) ? skills.frameworks : []),
         ...(Array.isArray(skills.libraries) ? skills.libraries : []),
-      ].join(', ') || prev.technicalSkills.webTechnologies;
+      ].join(', ') || findPrevByTitle(/web/i);
 
       const toolsPlatforms = [
         ...(Array.isArray(skills.tools) ? skills.tools : []),
         ...(Array.isArray(skills.cloud_devops) ? skills.cloud_devops : []),
         ...(Array.isArray(skills.databases) ? skills.databases : []),
-      ].join(', ') || prev.technicalSkills.toolsPlatforms;
+      ].join(', ') || findPrevByTitle(/tools|platform/i);
 
       const coreConcepts = Array.isArray(skills.other)
         ? skills.other.join(', ')
-        : (skills.core_concepts || prev.technicalSkills.coreConcepts);
+        : (skills.core_concepts || findPrevByTitle(/concept/i));
+
+      const standardTitles = /^(languages|web technologies|tools & platforms|core concepts)$/i;
+      const customCategories = prevSkills.filter(
+        (s) => !standardTitles.test(s.title.trim()) && (s.title.trim() || s.skills.trim())
+      );
+      const mappedTechnicalSkills: TechnicalSkillItem[] = [
+        { id: uid(), title: 'Languages', skills: languages },
+        { id: uid(), title: 'Web Technologies', skills: webTech },
+        { id: uid(), title: 'Tools & Platforms', skills: toolsPlatforms },
+        { id: uid(), title: 'Core Concepts', skills: coreConcepts },
+        ...customCategories,
+      ];
 
       // Map Certifications
       const mappedCertifications = Array.isArray(profile.certifications) && profile.certifications.length > 0
@@ -1044,14 +1329,10 @@ export const ResumeBuilderPage: React.FC = () => {
         githubText,
         githubUrl,
         education: mappedEducation,
+        includeExperience,
         experience: mappedExperience,
         projects: mappedProjects,
-        technicalSkills: {
-          languages,
-          webTechnologies: webTech,
-          toolsPlatforms,
-          coreConcepts,
-        },
+        technicalSkills: mappedTechnicalSkills,
         certifications: mappedCertifications,
         competitiveProgramming: mappedCp,
         achievements: mappedAchievements,
@@ -1116,7 +1397,7 @@ export const ResumeBuilderPage: React.FC = () => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
         if (parsed && typeof parsed === 'object') {
-          setData(parsed);
+          setData(normalizeResumeData(parsed));
           addToast('success', 'Backup Restored', 'Resume updated from JSON backup file.');
         }
       } catch {
@@ -1144,13 +1425,24 @@ export const ResumeBuilderPage: React.FC = () => {
 
   // Experience Helpers
   const addExperience = () => {
-    updateField('experience', [
-      ...data.experience,
-      { id: uid(), company: '', location: '', role: '', duration: '', points: [''] },
-    ]);
+    setData((prev) => ({
+      ...prev,
+      includeExperience: true,
+      experience: [
+        ...prev.experience,
+        { id: uid(), company: '', location: '', role: '', duration: '', points: [''] },
+      ],
+    }));
   };
   const removeExperience = (id: string) => {
-    updateField('experience', data.experience.filter((e) => e.id !== id));
+    setData((prev) => {
+      const remaining = prev.experience.filter((e) => e.id !== id);
+      return {
+        ...prev,
+        experience: remaining,
+        includeExperience: remaining.length > 0 ? prev.includeExperience : false,
+      };
+    });
   };
   const updateExperience = (id: string, field: keyof ExperienceItem, val: any) => {
     updateField('experience', data.experience.map((e) => (e.id === id ? { ...e, [field]: val } : e)));
@@ -1248,6 +1540,23 @@ export const ResumeBuilderPage: React.FC = () => {
     );
   };
 
+  // Technical Skills Helpers
+  const addTechnicalSkill = () => {
+    updateField('technicalSkills', [
+      ...data.technicalSkills,
+      { id: uid(), title: '', skills: '' },
+    ]);
+  };
+  const removeTechnicalSkill = (id: string) => {
+    updateField('technicalSkills', data.technicalSkills.filter((s) => s.id !== id));
+  };
+  const updateTechnicalSkill = (id: string, field: keyof TechnicalSkillItem, val: string) => {
+    updateField(
+      'technicalSkills',
+      data.technicalSkills.map((s) => (s.id === id ? { ...s, [field]: val } : s))
+    );
+  };
+
   // Achievements Helpers
   const addAchievement = () => {
     updateField('achievements', [
@@ -1273,6 +1582,10 @@ export const ResumeBuilderPage: React.FC = () => {
     const [moved] = newArr.splice(index, 1);
     newArr.splice(targetIndex, 0, moved);
     return newArr;
+  };
+
+  const moveTechnicalSkill = (index: number, direction: 'up' | 'down') => {
+    updateField('technicalSkills', moveItem(data.technicalSkills, index, direction));
   };
 
   const moveEducation = (index: number, direction: 'up' | 'down') => {
@@ -1532,7 +1845,7 @@ export const ResumeBuilderPage: React.FC = () => {
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto space-y-6">
+      <div className="max-w-[1440px] mx-auto space-y-6">
         {/* ── Top Header Bar ── */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-surface-dark-elevated p-5 md:p-6 rounded-3xl border border-slate-200 dark:border-border-dark shadow-sm">
           <div className="flex items-center gap-3">
@@ -1671,12 +1984,219 @@ export const ResumeBuilderPage: React.FC = () => {
           </div>
         </div>
 
+        {/* ── ATS UPGRADE SUGGESTIONS BANNER (from ATS Matcher) ── */}
+        {atsUpgrades && (
+          <div className="bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/50 rounded-3xl p-4 sm:p-5 space-y-3 shadow-sm">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  ATS Optimization Upgrades
+                  {atsUpgrades.jobTitle ? ` for ${atsUpgrades.jobTitle}` : ''}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAtsUpgrades(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white transition"
+                title="Dismiss ATS suggestions"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {atsUpgrades.missingKeywords.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="font-semibold text-slate-600 dark:text-slate-300 mr-1">
+                  Missing Keywords (click to add to Tools/Skills):
+                </span>
+                {atsUpgrades.missingKeywords.map((kw) => (
+                  <button
+                    key={kw}
+                    type="button"
+                    onClick={() => {
+                      const skillsList = Array.isArray(data.technicalSkills)
+                        ? data.technicalSkills
+                        : normalizeTechnicalSkills(data.technicalSkills);
+                      const alreadyListed = skillsList.some((item) =>
+                        item.skills.toLowerCase().includes(kw.toLowerCase())
+                      );
+                      if (alreadyListed) {
+                        addToast('info', 'Already Listed', `"${kw}" is already listed in Technical Skills.`);
+                        return;
+                      }
+                      if (skillsList.length === 0) {
+                        updateField('technicalSkills', [
+                          { id: uid(), title: 'Tools & Platforms', skills: kw },
+                        ]);
+                        addToast('success', 'Skill Added', `Added "${kw}" to Tools & Platforms.`);
+                        return;
+                      }
+                      const targetIdx = skillsList.findIndex((item) =>
+                        /tools|platform/i.test(item.title)
+                      );
+                      const idx = targetIdx >= 0 ? targetIdx : 0;
+                      const target = skillsList[idx];
+                      updateField(
+                        'technicalSkills',
+                        skillsList.map((item, i) =>
+                          i === idx
+                            ? { ...item, skills: item.skills ? `${item.skills}, ${kw}` : kw }
+                            : item
+                        )
+                      );
+                      addToast(
+                        'success',
+                        'Skill Added',
+                        `Added "${kw}" to ${target.title || 'Technical Skills'}.`
+                      );
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-white dark:bg-surface-dark border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold hover:bg-emerald-100 transition cursor-pointer"
+                  >
+                    + {kw}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {atsUpgrades.bullets.length > 0 && (
+              <div className="space-y-2">
+                {atsUpgrades.bullets.map((b, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-2xl bg-white dark:bg-surface-dark-elevated border border-slate-200 dark:border-border-dark flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="text-slate-400 line-through">{b.original}</p>
+                      <p className="text-slate-900 dark:text-white font-semibold">{b.improved}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          let replaced = false;
+                          const targetNorm = b.original.trim().toLowerCase().slice(0, 32);
+                          const nextExp = data.experience.map((exp) => ({
+                            ...exp,
+                            points: exp.points.map((pt) => {
+                              if (!replaced && targetNorm && pt.toLowerCase().includes(targetNorm)) {
+                                replaced = true;
+                                return b.improved;
+                              }
+                              return pt;
+                            }),
+                          }));
+                          if (replaced) {
+                            updateField('experience', nextExp);
+                            addToast('success', 'Bullet Applied', 'Updated matching Experience bullet.');
+                            return;
+                          }
+                          const nextProj = data.projects.map((proj) => ({
+                            ...proj,
+                            points: proj.points.map((pt) => {
+                              if (!replaced && targetNorm && pt.toLowerCase().includes(targetNorm)) {
+                                replaced = true;
+                                return b.improved;
+                              }
+                              return pt;
+                            }),
+                          }));
+                          if (replaced) {
+                            updateField('projects', nextProj);
+                            addToast('success', 'Bullet Applied', 'Updated matching Project bullet.');
+                          } else {
+                            navigator.clipboard?.writeText(b.improved);
+                            addToast('info', 'Copied to Clipboard', 'Exact match not found in template — paste into the target bullet.');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition cursor-pointer"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        Apply
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(b.improved);
+                          addToast('info', 'Copied', 'Rewritten bullet copied.');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-surface-dark text-slate-700 dark:text-slate-200 font-semibold transition cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ── SIDE-BY-SIDE EDITOR & LIVE PREVIEW ── */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 xl:gap-8 items-start">
           {/* Left 6 Columns: Form Controls */}
-          <div className="xl:col-span-6 space-y-6">
+          <div className="lg:col-span-6 space-y-5">
+            {/* Sticky Quick Section Navigator & Comfort Toolbar */}
+            <div className="lg:sticky lg:top-20 z-20 bg-white/90 dark:bg-surface-dark-elevated/90 backdrop-blur-md border border-slate-200 dark:border-border-dark rounded-2xl p-2.5 shadow-sm space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/50 text-[10px] font-bold">
+                    <CheckCircle2 className="w-3 h-3" />
+                    {lastSavedAt ? `Auto-saved ${lastSavedAt}` : 'Auto-saved locally'}
+                  </span>
+                  <span className="hidden sm:inline text-slate-400">Jump to section</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleAllSections}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                  {allSectionsCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                  {allSectionsCollapsed ? 'Expand All' : 'Collapse All'}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {[
+                  { key: 'contact', label: 'Contact' },
+                  { key: 'education', label: `Edu (${data.education.length})` },
+                  {
+                    key: 'experience',
+                    label: data.includeExperience === false || data.experience.length === 0 ? 'Exp (Off)' : `Exp (${data.experience.length})`,
+                  },
+                  { key: 'projects', label: `Proj (${data.projects.length})` },
+                  { key: 'skills', label: `Skills (${data.technicalSkills.length})` },
+                  { key: 'certs', label: `Certs (${data.certifications.length})` },
+                  { key: 'cp', label: `Coding (${data.competitiveProgramming.length})` },
+                  { key: 'achievements', label: `Ach (${data.achievements.length})` },
+                ].map((tab) => {
+                  const isActive = activeJumpSection === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => jumpToSection(tab.key)}
+                      className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                        isActive
+                          ? 'bg-brand-600 text-white shadow-sm'
+                          : 'bg-slate-100 dark:bg-surface-dark text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Personal Information */}
-            <SectionCard title="Contact Header & Socials" icon={<User className="w-4 h-4 text-brand-500" />}>
+            <SectionCard
+              id="sec-contact"
+              title="Contact Header & Socials"
+              icon={<User className="w-4 h-4 text-brand-500" />}
+              open={!collapsedSections.contact}
+              onToggle={() => toggleSection('contact')}
+            >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="sm:col-span-2">
                   <FormInput
@@ -1727,7 +2247,18 @@ export const ResumeBuilderPage: React.FC = () => {
             </SectionCard>
 
             {/* Education */}
-            <SectionCard title="Education" icon={<GraduationCap className="w-4 h-4 text-emerald-500" />}>
+            <SectionCard
+              id="sec-education"
+              title="Education"
+              icon={<GraduationCap className="w-4 h-4 text-emerald-500" />}
+              badge={
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-surface-dark text-slate-500 dark:text-slate-400">
+                  {data.education.length}
+                </span>
+              }
+              open={!collapsedSections.education}
+              onToggle={() => toggleSection('education')}
+            >
               {data.education.map((edu, idx) => (
                 <div
                   key={edu.id}
@@ -1806,113 +2337,183 @@ export const ResumeBuilderPage: React.FC = () => {
               </button>
             </SectionCard>
 
-            {/* Experience */}
-            <SectionCard title="Experience / Internships" icon={<Briefcase className="w-4 h-4 text-blue-500" />}>
-              {data.experience.map((exp, idx) => (
-                <div
-                  key={exp.id}
-                  className="border border-slate-200 dark:border-border-dark rounded-xl p-4 space-y-3 relative bg-slate-50/50 dark:bg-surface-dark/40"
+            {/* Experience (Optional) */}
+            <SectionCard
+              id="sec-experience"
+              title="Experience / Internships (Optional)"
+              icon={<Briefcase className="w-4 h-4 text-blue-500" />}
+              open={!collapsedSections.experience}
+              onToggle={() => toggleSection('experience')}
+              headerAction={
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIncluded = data.includeExperience === false;
+                    if (nextIncluded && data.experience.length === 0) {
+                      addExperience();
+                    } else {
+                      updateField('includeExperience', nextIncluded);
+                    }
+                  }}
+                  aria-pressed={data.includeExperience !== false && data.experience.length > 0}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                    data.includeExperience !== false && data.experience.length > 0
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                      : 'bg-slate-100 dark:bg-surface-dark text-slate-600 dark:text-slate-300 border-slate-200 dark:border-border-dark hover:border-brand-400'
+                  }`}
                 >
-                  <div className="flex items-center justify-between pb-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Experience #{idx + 1}
-                    </span>
-                    <div className="flex items-center gap-1">
+                  {data.includeExperience !== false && data.experience.length > 0
+                    ? 'Included on Resume'
+                    : 'Skipped (Optional)'}
+                </button>
+              }
+            >
+              {data.includeExperience === false || data.experience.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 dark:border-border-dark bg-slate-50/70 dark:bg-surface-dark/40 p-4 text-center space-y-2.5">
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Experience is optional. Freshers and students can keep this section hidden on the 1-page resume.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {data.experience.length > 0 && (
                       <button
                         type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveExperience(idx, 'up')}
-                        className="p-1 rounded text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-20 disabled:hover:text-slate-400 disabled:hover:bg-transparent transition"
-                        title="Move Experience Up"
+                        onClick={() => updateField('includeExperience', true)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900 transition hover:opacity-90 cursor-pointer"
                       >
-                        <ChevronUp className="w-4 h-4" />
+                        Show Existing ({data.experience.length})
                       </button>
-                      <button
-                        type="button"
-                        disabled={idx === data.experience.length - 1}
-                        onClick={() => moveExperience(idx, 'down')}
-                        className="p-1 rounded text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-20 disabled:hover:text-slate-400 disabled:hover:bg-transparent transition"
-                        title="Move Experience Down"
-                      >
-                        <ChevronDown className="w-4 h-4" />
-                      </button>
-                      {data.experience.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removeExperience(exp.id)}
-                          className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
-                          title="Delete Experience"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <FormInput
-                      label="Company Name"
-                      value={exp.company}
-                      onChange={(e) => updateExperience(exp.id, 'company', e.target.value)}
-                    />
-                    <FormInput
-                      label="Location (City, Country)"
-                      value={exp.location}
-                      onChange={(e) => updateExperience(exp.id, 'location', e.target.value)}
-                    />
-                    <FormInput
-                      label="Role / Designation"
-                      value={exp.role}
-                      onChange={(e) => updateExperience(exp.id, 'role', e.target.value)}
-                    />
-                    <FormInput
-                      label="Date / Duration (e.g. Dec 2024)"
-                      value={exp.duration}
-                      onChange={(e) => updateExperience(exp.id, 'duration', e.target.value)}
-                    />
-                  </div>
-                  {/* Bullet Points */}
-                  <div className="space-y-2 pt-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Bullet Points
-                    </span>
-                    {exp.points.map((pt, pIdx) => (
-                      <div key={pIdx} className="flex gap-2">
-                        <input
-                          value={pt}
-                          onChange={(e) => updateExperiencePoint(exp.id, pIdx, e.target.value)}
-                          className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-border-dark bg-white dark:bg-surface-dark text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-brand-500"
-                        />
-                        {exp.points.length > 1 && (
-                          <button
-                            onClick={() => removeExperiencePoint(exp.id, pIdx)}
-                            className="text-red-400 hover:text-red-600"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                    )}
                     <button
                       type="button"
-                      onClick={() => addExperiencePoint(exp.id)}
-                      className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
+                      onClick={addExperience}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-600 hover:bg-brand-700 text-white transition cursor-pointer"
                     >
-                      <Plus className="w-3 h-3" /> Add Responsibility Bullet
+                      <Plus className="w-3.5 h-3.5" /> Add Experience Entry
                     </button>
                   </div>
                 </div>
-              ))}
-              <button
-                type="button"
-                onClick={addExperience}
-                className="flex items-center gap-1.5 text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline pt-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Experience Entry
-              </button>
+              ) : (
+                <>
+                  {data.experience.map((exp, idx) => (
+                    <div
+                      key={exp.id}
+                      className="border border-slate-200 dark:border-border-dark rounded-xl p-4 space-y-3 relative bg-slate-50/50 dark:bg-surface-dark/40"
+                    >
+                      <div className="flex items-center justify-between pb-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Experience #{idx + 1}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveExperience(idx, 'up')}
+                            className="p-1 rounded text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-20 disabled:hover:text-slate-400 disabled:hover:bg-transparent transition"
+                            title="Move Experience Up"
+                          >
+                            <ChevronUp className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === data.experience.length - 1}
+                            onClick={() => moveExperience(idx, 'down')}
+                            className="p-1 rounded text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-20 disabled:hover:text-slate-400 disabled:hover:bg-transparent transition"
+                            title="Move Experience Down"
+                          >
+                            <ChevronDown className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeExperience(exp.id)}
+                            className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
+                            title="Delete Experience"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <FormInput
+                          label="Company Name"
+                          value={exp.company}
+                          onChange={(e) => updateExperience(exp.id, 'company', e.target.value)}
+                        />
+                        <FormInput
+                          label="Location (City, Country)"
+                          value={exp.location}
+                          onChange={(e) => updateExperience(exp.id, 'location', e.target.value)}
+                        />
+                        <FormInput
+                          label="Role / Designation"
+                          value={exp.role}
+                          onChange={(e) => updateExperience(exp.id, 'role', e.target.value)}
+                        />
+                        <FormInput
+                          label="Date / Duration (e.g. Dec 2024)"
+                          value={exp.duration}
+                          onChange={(e) => updateExperience(exp.id, 'duration', e.target.value)}
+                        />
+                      </div>
+                      {/* Bullet Points */}
+                      <div className="space-y-2 pt-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Bullet Points
+                        </span>
+                        {exp.points.map((pt, pIdx) => (
+                          <div key={pIdx} className="flex items-start gap-2">
+                            <textarea
+                              rows={2}
+                              value={pt}
+                              placeholder="Highlight measurable impact or technologies used..."
+                              onChange={(e) => updateExperiencePoint(exp.id, pIdx, e.target.value)}
+                              className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-border-dark bg-white dark:bg-surface-dark text-xs leading-relaxed text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-brand-500 resize-y min-h-[54px]"
+                            />
+                            {exp.points.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeExperiencePoint(exp.id, pIdx)}
+                                className="p-1.5 mt-1 rounded-lg text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition shrink-0"
+                                title="Delete Experience Bullet"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => addExperiencePoint(exp.id)}
+                          className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" /> Add Responsibility Bullet
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={addExperience}
+                    className="flex items-center gap-1.5 text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline pt-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Experience Entry
+                  </button>
+                </>
+              )}
             </SectionCard>
 
             {/* Projects */}
-            <SectionCard title="Projects" icon={<FolderGit2 className="w-4 h-4 text-purple-500" />}>
+            <SectionCard
+              id="sec-projects"
+              title="Projects"
+              icon={<FolderGit2 className="w-4 h-4 text-purple-500" />}
+              badge={
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-surface-dark text-slate-500 dark:text-slate-400">
+                  {data.projects.length}
+                </span>
+              }
+              open={!collapsedSections.projects}
+              onToggle={() => toggleSection('projects')}
+            >
               {data.projects.map((proj, idx) => (
                 <div
                   key={proj.id}
@@ -1985,16 +2586,20 @@ export const ResumeBuilderPage: React.FC = () => {
                       Description Bullets
                     </span>
                     {proj.points.map((pt, pIdx) => (
-                      <div key={pIdx} className="flex gap-2">
-                        <input
+                      <div key={pIdx} className="flex items-start gap-2">
+                        <textarea
+                          rows={2}
                           value={pt}
+                          placeholder="Describe what you engineered, tech stack, or measurable result..."
                           onChange={(e) => updateProjectPoint(proj.id, pIdx, e.target.value)}
-                          className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-border-dark bg-white dark:bg-surface-dark text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                          className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-border-dark bg-white dark:bg-surface-dark text-xs leading-relaxed text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-brand-500 resize-y min-h-[54px]"
                         />
                         {proj.points.length > 1 && (
                           <button
+                            type="button"
                             onClick={() => removeProjectPoint(proj.id, pIdx)}
-                            className="text-red-400 hover:text-red-600"
+                            className="p-1.5 mt-1 rounded-lg text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition shrink-0"
+                            title="Delete Project Bullet"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -2022,40 +2627,98 @@ export const ResumeBuilderPage: React.FC = () => {
 
             {/* Technical Skills & Certifications side-by-side controls */}
             <div className="grid grid-cols-1 gap-6">
-              <SectionCard title="Technical Skills" icon={<Code className="w-4 h-4 text-indigo-500" />}>
-                <div className="space-y-3">
-                  <FormInput
-                    label="Languages"
-                    value={data.technicalSkills.languages}
-                    onChange={(e) =>
-                      updateField('technicalSkills', { ...data.technicalSkills, languages: e.target.value })
-                    }
-                  />
-                  <FormInput
-                    label="Web Technologies"
-                    value={data.technicalSkills.webTechnologies}
-                    onChange={(e) =>
-                      updateField('technicalSkills', { ...data.technicalSkills, webTechnologies: e.target.value })
-                    }
-                  />
-                  <FormInput
-                    label="Tools & Platforms"
-                    value={data.technicalSkills.toolsPlatforms}
-                    onChange={(e) =>
-                      updateField('technicalSkills', { ...data.technicalSkills, toolsPlatforms: e.target.value })
-                    }
-                  />
-                  <FormInput
-                    label="Core Concepts"
-                    value={data.technicalSkills.coreConcepts}
-                    onChange={(e) =>
-                      updateField('technicalSkills', { ...data.technicalSkills, coreConcepts: e.target.value })
-                    }
-                  />
-                </div>
+              <SectionCard
+                id="sec-skills"
+                title="Technical Skills"
+                icon={<Code className="w-4 h-4 text-indigo-500" />}
+                badge={
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-surface-dark text-slate-500 dark:text-slate-400">
+                    {data.technicalSkills.length}
+                  </span>
+                }
+                open={!collapsedSections.skills}
+                onToggle={() => toggleSection('skills')}
+              >
+                {data.technicalSkills.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="border border-slate-200 dark:border-border-dark rounded-xl p-3 space-y-2 relative bg-slate-50/50 dark:bg-surface-dark/40"
+                  >
+                    <div className="flex items-center justify-between pb-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Skill Title #{idx + 1}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveTechnicalSkill(idx, 'up')}
+                          className="p-1 rounded text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-20 disabled:hover:text-slate-400 disabled:hover:bg-transparent transition"
+                          title="Move Skill Category Up"
+                        >
+                          <ChevronUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === data.technicalSkills.length - 1}
+                          onClick={() => moveTechnicalSkill(idx, 'down')}
+                          className="p-1 rounded text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-20 disabled:hover:text-slate-400 disabled:hover:bg-transparent transition"
+                          title="Move Skill Category Down"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </button>
+                        {data.technicalSkills.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeTechnicalSkill(item.id)}
+                            className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
+                            title="Delete Skill Category"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <FormInput
+                      label="Category Title (e.g. Languages, Cloud, Databases)"
+                      placeholder="e.g. Cloud & DevOps"
+                      value={item.title}
+                      onChange={(e) => updateTechnicalSkill(item.id, 'title', e.target.value)}
+                    />
+                    <FormInput
+                      label="Skills List"
+                      placeholder="e.g. Docker, Kubernetes, AWS, Terraform"
+                      value={item.skills}
+                      onChange={(e) => updateTechnicalSkill(item.id, 'skills', e.target.value)}
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={addTechnicalSkill}
+                  className="flex items-center gap-1.5 text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline pt-1"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Technical Skill Title
+                </button>
               </SectionCard>
 
-              <SectionCard title="Certifications (Right Column)" icon={<Award className="w-4 h-4 text-amber-600" />}>
+              <SectionCard
+                id="sec-certs"
+                title="Certifications (Right Column)"
+                icon={<Award className="w-4 h-4 text-amber-600" />}
+                badge={
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-surface-dark text-slate-500 dark:text-slate-400">
+                    {data.certifications.length}
+                  </span>
+                }
+                open={!collapsedSections.certs}
+                onToggle={() => toggleSection('certs')}
+              >
+                {data.certifications.length === 0 && (
+                  <p className="text-xs text-slate-400 dark:text-slate-500 italic">
+                    No certifications added — hidden from your resume until you add one.
+                  </p>
+                )}
                 {data.certifications.map((cert, idx) => (
                   <div
                     key={cert.id}
@@ -2114,7 +2777,23 @@ export const ResumeBuilderPage: React.FC = () => {
             </div>
 
             {/* Competitive Programming */}
-            <SectionCard title="Competitive Programming" icon={<Trophy className="w-4 h-4 text-amber-500" />}>
+            <SectionCard
+              id="sec-cp"
+              title="Competitive Programming (Optional)"
+              icon={<Trophy className="w-4 h-4 text-amber-500" />}
+              badge={
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-surface-dark text-slate-500 dark:text-slate-400">
+                  {data.competitiveProgramming.length}
+                </span>
+              }
+              open={!collapsedSections.cp}
+              onToggle={() => toggleSection('cp')}
+            >
+              {data.competitiveProgramming.length === 0 && (
+                <p className="text-xs text-slate-400 dark:text-slate-500 italic">
+                  No profiles added — Competitive Programming section stays hidden on your resume.
+                </p>
+              )}
               {data.competitiveProgramming.map((cp, idx) => (
                 <div
                   key={cp.id}
@@ -2143,16 +2822,14 @@ export const ResumeBuilderPage: React.FC = () => {
                       >
                         <ChevronDown className="w-4 h-4" />
                       </button>
-                      {data.competitiveProgramming.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removeCompetitive(cp.id)}
-                          className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
-                          title="Delete Profile"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeCompetitive(cp.id)}
+                        className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
+                        title="Delete Profile"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2184,7 +2861,23 @@ export const ResumeBuilderPage: React.FC = () => {
             </SectionCard>
 
             {/* Achievements */}
-            <SectionCard title="Achievements" icon={<Sparkles className="w-4 h-4 text-rose-500" />}>
+            <SectionCard
+              id="sec-achievements"
+              title="Achievements (Optional)"
+              icon={<Sparkles className="w-4 h-4 text-rose-500" />}
+              badge={
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-surface-dark text-slate-500 dark:text-slate-400">
+                  {data.achievements.length}
+                </span>
+              }
+              open={!collapsedSections.achievements}
+              onToggle={() => toggleSection('achievements')}
+            >
+              {data.achievements.length === 0 && (
+                <p className="text-xs text-slate-400 dark:text-slate-500 italic">
+                  No achievements added — Achievements section stays hidden on your resume.
+                </p>
+              )}
               {data.achievements.map((ach, idx) => (
                 <div
                   key={ach.id}
@@ -2213,16 +2906,14 @@ export const ResumeBuilderPage: React.FC = () => {
                       >
                         <ChevronDown className="w-4 h-4" />
                       </button>
-                      {data.achievements.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removeAchievement(ach.id)}
-                          className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
-                          title="Delete Achievement"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeAchievement(ach.id)}
+                        className="p-1 rounded text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 ml-1 transition"
+                        title="Delete Achievement"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                   <FormInput
@@ -2270,25 +2961,55 @@ export const ResumeBuilderPage: React.FC = () => {
           </div>
 
           {/* Right 6 Columns: Sticky Live Document Preview with 1-Page Indicator */}
-          <div className="xl:col-span-6 sticky top-6 space-y-3">
-            <div className="flex items-center justify-between pb-1">
-              <div className="flex items-center gap-2">
+          <div className="lg:col-span-6 lg:sticky lg:top-20 self-start space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap pb-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                  A4 Single-Page View
+                  A4 Live Preview
                 </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                  1 of 1 Page Only
-                </span>
+                {fitMetrics.isOverflow ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                      Overflow (+{fitMetrics.overflowPx}px)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAutoFitOnePage}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition cursor-pointer"
+                      title="Automatically tighten spacing & scale to fit 1 page"
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      Auto-Fit 1 Page
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Fits 1 Page · {fitMetrics.fillPercent}%
+                  </span>
+                )}
               </div>
-              <button
-                onClick={() => setIsFullScreenView(true)}
-                className="text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
-              >
-                <Maximize2 className="w-3.5 h-3.5" /> Full Screen View
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition cursor-pointer"
+                  title="Print or Save 1-Page A4 PDF"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFullScreenView(true)}
+                  className="text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" /> Full Screen
+                </button>
+              </div>
             </div>
 
-            {/* Live Document Density & Text Controls */}
+            {/* Live Document Density, Text Scale & Preview Zoom Controls */}
             <div className="flex items-center justify-between flex-wrap gap-2 bg-slate-100 dark:bg-surface-dark-elevated rounded-xl p-2 border border-slate-200 dark:border-border-dark">
               {/* Text Size Scale */}
               <div className="flex items-center gap-1 bg-white dark:bg-slate-800 rounded-lg px-2 py-0.5 border border-slate-200 dark:border-slate-700 shadow-sm">
@@ -2301,7 +3022,7 @@ export const ResumeBuilderPage: React.FC = () => {
                 >
                   A-
                 </button>
-                <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-slate-200 w-8 text-center">
+                <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-slate-200 w-9 text-center">
                   {Math.round(textScale * 100)}%
                 </span>
                 <button
@@ -2332,29 +3053,73 @@ export const ResumeBuilderPage: React.FC = () => {
                   </button>
                 ))}
               </div>
+
+              {/* Preview Zoom Controls */}
+              <div className="flex items-center gap-1 bg-white dark:bg-slate-800 rounded-lg px-1.5 py-0.5 border border-slate-200 dark:border-slate-700 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setPreviewZoom(Number(Math.max(0.42, activePreviewScale - 0.08).toFixed(2)))}
+                  className="p-0.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                  title="Zoom Out Preview"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-slate-200 w-9 text-center">
+                  {Math.round(activePreviewScale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewZoom(Number(Math.min(1.0, activePreviewScale + 0.08).toFixed(2)))}
+                  className="p-0.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                  title="Zoom In Preview"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewZoom('auto')}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition ${
+                    previewZoom === 'auto'
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Auto-fit A4 preview to available pane width"
+                >
+                  Fit
+                </button>
+              </div>
             </div>
 
-            {/* Exact A4 Sheet Visualizer with 1-Page Frame (Zero Clipping) */}
-            <div className="border border-slate-200 dark:border-border-dark rounded-2xl p-4 bg-slate-200/60 dark:bg-slate-900/40 overflow-x-auto shadow-inner flex items-start justify-center">
+            {/* Exact A4 Sheet Visualizer with Dynamic Auto-Fit & 1-Page Frame */}
+            <div
+              ref={previewContainerRef}
+              className="border border-slate-200 dark:border-border-dark rounded-2xl p-3 bg-slate-200/60 dark:bg-slate-900/40 overflow-auto lg:max-h-[calc(100vh-12.5rem)] shadow-inner"
+            >
               <div
                 style={{
-                  width: 'calc(210mm * 0.74)',
-                  height: 'calc(297mm * 0.74)',
+                  width: `calc(210mm * ${activePreviewScale})`,
+                  height: `calc(297mm * ${activePreviewScale})`,
+                  margin: '0 auto',
                   position: 'relative',
                   overflow: 'hidden',
-                  flexShrink: 0,
-                  boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
+                  boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
                 }}
               >
                 <div
                   style={{
                     width: '210mm',
                     height: '297mm',
-                    transform: 'scale(0.74)',
+                    transform: `scale(${activePreviewScale})`,
                     transformOrigin: 'top left',
+                    transition: 'transform 0.12s ease-out',
                   }}
                 >
-                  <ExactDocxMatchingPreview data={data} textScale={textScale} spacingDensity={spacingDensity} />
+                  <ExactDocxMatchingPreview
+                    data={data}
+                    textScale={textScale}
+                    spacingDensity={spacingDensity}
+                    onFitMetrics={handleFitMetrics}
+                  />
                 </div>
               </div>
             </div>
